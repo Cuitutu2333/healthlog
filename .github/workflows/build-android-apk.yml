@@ -1,0 +1,80 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'index.html'
+      - 'manifest.webmanifest'
+      - 'sw.js'
+      - 'icons/**'
+      - 'package.json'
+      - 'capacitor.config.json'
+      - 'scripts/**'
+      - '.github/workflows/build-android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Capacitor & native Android plugins
+        run: npm install --no-audit --no-fund
+
+      - name: Prepare web bundle (www/)
+        run: npm run prepare:www
+
+      - name: Create & configure Capacitor Android project
+        run: |
+          npx cap add android
+          npm run patch:android
+          python3 scripts/gen-android-icons.py
+          npx cap sync android
+
+      - name: Build installable Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK release file
+        run: |
+          mkdir -p release-out
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-out/QingJi-HealthLog-v2.0.0.apk
+          ls -lh release-out/QingJi-HealthLog-v2.0.0.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QingJi-HealthLog-APK
+          path: release-out/QingJi-HealthLog-v2.0.0.apk
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v2.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-out/QingJi-HealthLog-v2.0.0.apk --clobber
+          else
+            gh release create "$TAG" release-out/QingJi-HealthLog-v2.0.0.apk \
+              --title "轻纪 HealthLog v2.0.0 (Android APK)" \
+              --notes "轻纪 HealthLog 独立安卓安装包（支持完全离线、系统级每晚准时上床提醒、组间休息后台通知、原生触感反馈与一键分享备份到微信）。"
+          fi
