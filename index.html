@@ -996,6 +996,13 @@
                 <button type="button" class="btn btn-primary" id="btnBedNow">现在上床</button>
                 <button type="button" class="btn btn-tinted" id="btnWakeNow">刚刚醒来</button>
               </div>
+              <div id="nativeBedtimeRow" style="display:none;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);">
+                <div>
+                  <div style="font-size:13px;font-weight:600;">系统准时上床提醒</div>
+                  <div class="tnum" style="font-size:12px;color:var(--ink-2);" id="nativeBedtimeSub">提前 15 分钟系统通知</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-tinted" id="nativeBedtimeNotifyBtn">开启提醒</button>
+              </div>
             </div>
           </div>
 
@@ -1904,6 +1911,7 @@
         document.body.classList.toggle("dark", !!db.dark);
         $("themeIconSvg").innerHTML = db.dark ? SUN_SVG : MOON_SVG;
         $("sideThemeLabel").textContent = db.dark ? "浅色外观" : "深色外观";
+        NativeAndroid.syncStatusBar(!!db.dark);
       }
       function initStaticControls() {
         $("cfSlot").innerHTML = MEAL_SLOTS.map(s => `<option value="${s}">${s}</option>`).join("");
@@ -2296,6 +2304,8 @@
       function startRestTimer(sec = restDefaultSec) {
         restEndTime = Date.now() + sec * 1000;
         $("restFloatBar").classList.add("show");
+        NativeAndroid.haptic("light");
+        NativeAndroid.scheduleRestAlert(sec * 1000);
         updateRestTick(); clearInterval(restTickTimer);
         restTickTimer = setInterval(updateRestTick, 500);
       }
@@ -2303,6 +2313,8 @@
         const left = Math.ceil((restEndTime - Date.now()) / 1000);
         if (left <= 0) {
           clearInterval(restTickTimer); $("restFloatBar").classList.remove("show");
+          NativeAndroid.cancelRestAlert();
+          NativeAndroid.haptic("finish");
           if (navigator.vibrate) navigator.vibrate([180, 80, 180]);
           toast("休息结束，开始下一组"); return;
         }
@@ -2314,6 +2326,7 @@
         const day = peekDay(currentDate, p), target = p.bedtimeTarget || "23:30";
         $("bedtimeTargetInput").value = target;
         $("earlyStreakBadge").textContent = `早睡 ${st.earlyStreak} 天`;
+        NativeAndroid.updateBedtimeUi(p);
 
         const now = new Date(), h = now.getHours();
         const nowN = toNightMins(`${String(h).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`), tgtN = toNightMins(target);
@@ -2984,8 +2997,8 @@
       });
 
       $("restPresetPills").addEventListener("click", e => { const b = e.target.closest("[data-sec]"); if (!b) return; restDefaultSec = Number(b.dataset.sec) || 90; document.querySelectorAll("#restPresetPills .seg-btn").forEach(x => x.classList.toggle("active", x === b)); });
-      $("restAdd30Btn").addEventListener("click", () => { restEndTime += 30000; updateRestTick(); });
-      $("restSkipBtn").addEventListener("click", () => { clearInterval(restTickTimer); $("restFloatBar").classList.remove("show"); });
+      $("restAdd30Btn").addEventListener("click", () => { restEndTime += 30000; NativeAndroid.scheduleRestAlert(Math.max(1000, restEndTime - Date.now())); updateRestTick(); });
+      $("restSkipBtn").addEventListener("click", () => { clearInterval(restTickTimer); $("restFloatBar").classList.remove("show"); NativeAndroid.cancelRestAlert(); });
 
       // Sleep & Measures
       const bindField = (id, key, min, max, recalc = false) => {
@@ -3003,7 +3016,12 @@
       bindField("armInput", "arm", 15, 70); bindField("thighInput", "thigh", 30, 100);
       bindField("dailyNotesInput", "notes", null, null);
       $("sleepQualitySelect").addEventListener("change", e => { ensureDay(currentDate).sleepQuality = e.target.value; saveDb(); });
-      $("bedtimeTargetInput").addEventListener("change", e => { if (!e.target.value) return; const p = activeProfile(); p.bedtimeTarget = e.target.value; p.manualOverrides.bedtimeTarget = true; saveDb(); renderSleep(p, computeStreakStats(p)); });
+      $("bedtimeTargetInput").addEventListener("change", e => { if (!e.target.value) return; const p = activeProfile(); p.bedtimeTarget = e.target.value; p.manualOverrides.bedtimeTarget = true; saveDb(); renderSleep(p, computeStreakStats(p)); if (p.bedtimeNotifyOn) NativeAndroid.syncBedtimeReminder(p, false); });
+      $("nativeBedtimeNotifyBtn").addEventListener("click", () => {
+        const p = activeProfile(); if (!p) return;
+        p.bedtimeNotifyOn = !p.bedtimeNotifyOn; saveDb();
+        NativeAndroid.syncBedtimeReminder(p, true);
+      });
       $("energyPills").addEventListener("click", e => { const b = e.target.closest("[data-val]"); if (b) { ensureDay(currentDate).energy = Number(b.dataset.val); saveDb(); renderSleep(activeProfile(), computeStreakStats(activeProfile())); } });
       $("sorenessPills").addEventListener("click", e => { const b = e.target.closest("[data-val]"); if (b) { ensureDay(currentDate).soreness = b.dataset.val; saveDb(); renderSleep(activeProfile(), computeStreakStats(activeProfile())); } });
 
@@ -3024,7 +3042,8 @@
           const day = p.days[d], m = sumMacros(day), v = sumCompletedVolume(day), tgt = getDayTargets(p, day, d);
           lines.push([d, day.isTrainingDay ? "锻炼日" : "休息日", tgt.cal, day.bodyWeight, day.waist, Math.round(m.cal), Math.round(m.pro), Math.round(m.carb), Math.round(m.fat), day.dietComplete ? "是" : "否", esc(day.workoutType), v.doneSets, v.vol, esc(day.trainNote), day.sleepHours, day.napMins, day.steps, day.water, esc(day.notes)].join(","));
         });
-        const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" })); a.download = `轻纪_${p.name}_${formatDate(new Date())}.csv`; a.click(); toast("已导出 CSV");
+        const csvText = "\uFEFF" + lines.join("\n");
+        NativeAndroid.exportTextFile(csvText, `轻纪_${p.name}_${formatDate(new Date())}.csv`, "text/csv;charset=utf-8;").then(shared => toast(shared ? "已调起系统分享" : "已导出 CSV"));
       });
 
       // Profile & Backup
@@ -3051,13 +3070,14 @@
         p.waterTarget = sanitizeNum($("tweakWater").value, 1, 8) || p.waterTarget;
         ["proTarget", "fatTarget", "sleepTarget", "bedtimeTarget", "stepsTarget", "waterTarget"].forEach(k => p.manualOverrides[k] = true);
         const ts = formatDate(new Date()); if (p.days[ts]) p.days[ts].targetSnapshot = makeTargetSnapshot(p);
-        saveDb(); $("profileSheet").classList.remove("open"); renderApp(); toast("目标已更新");
+        saveDb(); $("profileSheet").classList.remove("open"); renderApp(); if (p.bedtimeNotifyOn) NativeAndroid.syncBedtimeReminder(p, false); toast("目标已更新");
       });
 
       const downloadJson = (obj, fname) => {
         db.lastBackupAt = Date.now(); saveDb();
-        const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...obj, exportedAt: new Date().toISOString() }, null, 2)], { type: "application/json" })); a.download = fname; a.click();
-        $("lastBackupLabel").textContent = `上次 ${formatDate(new Date())}`; toast("已导出备份");
+        const jsonText = JSON.stringify({ ...obj, exportedAt: new Date().toISOString() }, null, 2);
+        $("lastBackupLabel").textContent = `上次 ${formatDate(new Date())}`;
+        NativeAndroid.exportTextFile(jsonText, fname, "application/json").then(shared => toast(shared ? "可发送至微信或保存到文件" : "已导出备份"));
       };
       $("exportSingleJsonBtn").addEventListener("click", () => downloadJson(activeProfile(), `轻纪_${activeProfile().name}_${formatDate(new Date())}.json`));
       $("exportAllJsonBtn").addEventListener("click", () => downloadJson(db, `轻纪全部备份_${formatDate(new Date())}.json`));
@@ -3086,11 +3106,167 @@
 
       window.__HEALTHLOG_TEST__ = { computeTargets, smartEstimateChineseFood, sumCompletedVolume, evalDayGoals, computeStreakStats, toNightMins, calcSleepHours };
 
+      // Native Android Capacitor bridge (graceful no-op on Web / PWA)
+      const NativeAndroid = (() => {
+        const cap = () => window.Capacitor;
+        const isNative = () => !!(cap() && typeof cap().isNativePlatform === "function" && cap().isNativePlatform());
+        const plug = (name) => (cap() && cap().Plugins && cap().Plugins[name]) || null;
+
+        function calcReminderHM(bedtimeStr) {
+          const parts = String(bedtimeStr || "23:30").split(":").map(Number);
+          let total = ((parts[0] || 23) * 60 + (parts[1] || 0) - 15 + 1440) % 1440;
+          return { hour: Math.floor(total / 60), minute: total % 60 };
+        }
+
+        function updateBedtimeUi(p) {
+          const row = $("nativeBedtimeRow"), btn = $("nativeBedtimeNotifyBtn"), sub = $("nativeBedtimeSub");
+          if (!row) return;
+          if (!isNative()) { row.style.display = "none"; return; }
+          row.style.display = "flex";
+          const hm = calcReminderHM(p && p.bedtimeTarget);
+          const hmStr = `${String(hm.hour).padStart(2, "0")}:${String(hm.minute).padStart(2, "0")}`;
+          const on = !!(p && p.bedtimeNotifyOn);
+          if (sub) sub.textContent = on ? `已开启 · 每晚 ${hmStr} 系统推送` : `开启后每晚 ${hmStr} 提醒准备上床`;
+          if (btn) {
+            btn.textContent = on ? "已开启" : "开启提醒";
+            btn.className = on ? "btn btn-sm btn-green" : "btn btn-sm btn-tinted";
+          }
+        }
+
+        async function syncBedtimeReminder(p, interactive) {
+          updateBedtimeUi(p);
+          if (!isNative()) return;
+          const LN = plug("LocalNotifications");
+          if (!LN) return;
+          try {
+            await LN.cancel({ notifications: [{ id: 1001 }] }).catch(() => {});
+            if (!p || !p.bedtimeNotifyOn) {
+              if (interactive) toast("已关闭每晚就寝提醒");
+              return;
+            }
+            const perm = await LN.requestPermissions();
+            if (perm && perm.display !== "granted") {
+              p.bedtimeNotifyOn = false; saveDb(); updateBedtimeUi(p);
+              if (interactive) toast("请在系统设置中允许「轻纪」发送通知");
+              return;
+            }
+            const hm = calcReminderHM(p.bedtimeTarget);
+            await LN.schedule({
+              notifications: [{
+                id: 1001,
+                title: "轻纪 · 该准备上床了",
+                body: `目标 ${p.bedtimeTarget || "23:30"} 就寝，放下手机守住早睡连胜`,
+                schedule: { on: { hour: hm.hour, minute: hm.minute }, repeats: true, allowWhileIdle: true },
+                smallIcon: "ic_launcher"
+              }]
+            });
+            if (interactive) toast(`已开启每晚 ${String(hm.hour).padStart(2, "0")}:${String(hm.minute).padStart(2, "0")} 系统提醒`);
+          } catch {}
+        }
+
+        async function scheduleRestAlert(msFromNow) {
+          if (!isNative()) return;
+          const LN = plug("LocalNotifications");
+          if (!LN) return;
+          try {
+            const perm = await LN.checkPermissions();
+            if (!perm || perm.display !== "granted") return;
+            await LN.cancel({ notifications: [{ id: 2001 }] }).catch(() => {});
+            await LN.schedule({
+              notifications: [{
+                id: 2001,
+                title: "轻纪 · 组间休息结束",
+                body: "恢复完成，准备开始下一组训练",
+                schedule: { at: new Date(Date.now() + Math.max(1000, msFromNow)), allowWhileIdle: true },
+                smallIcon: "ic_launcher"
+              }]
+            });
+          } catch {}
+        }
+
+        async function cancelRestAlert() {
+          if (!isNative()) return;
+          const LN = plug("LocalNotifications");
+          if (!LN) return;
+          try { await LN.cancel({ notifications: [{ id: 2001 }] }); } catch {}
+        }
+
+        async function syncStatusBar(isDark) {
+          if (!isNative()) return;
+          const SB = plug("StatusBar");
+          if (!SB) return;
+          try {
+            await SB.setBackgroundColor({ color: isDark ? "#000000" : "#F2F2F7" });
+            await SB.setStyle({ style: isDark ? "DARK" : "LIGHT" });
+          } catch {}
+        }
+
+        function haptic(kind) {
+          if (!isNative()) return;
+          const H = plug("Haptics");
+          if (!H) return;
+          try {
+            if (kind === "finish") H.vibrate({ duration: 320 });
+            else H.impact({ style: "LIGHT" });
+          } catch {}
+        }
+
+        async function exportTextFile(text, filename, mimeType) {
+          if (isNative()) {
+            const FS = plug("Filesystem"), SH = plug("Share");
+            if (FS && SH) {
+              try {
+                const safeName = filename.replace(/[\\/:*?"<>|]/g, "_");
+                const res = await FS.writeFile({ path: safeName, data: text, directory: "CACHE", encoding: "utf8" });
+                await SH.share({ title: safeName, url: res.uri, dialogTitle: "保存或发送到微信" });
+                return true;
+              } catch {}
+            }
+          }
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(new Blob([text], { type: mimeType }));
+          a.download = filename;
+          a.click();
+          return false;
+        }
+
+        function init() {
+          if (!isNative()) return;
+          const AppPlug = plug("App");
+          let lastBackTs = 0;
+          if (AppPlug && typeof AppPlug.addListener === "function") {
+            AppPlug.addListener("backButton", () => {
+              const sheets = ["customFoodSheet", "copyDietSheet", "suppSheet", "profileSheet"];
+              for (const id of sheets) {
+                const el = $(id);
+                if (el && el.classList.contains("open")) { el.classList.remove("open"); return; }
+              }
+              if (currentView !== "home") { switchView("home"); return; }
+              const now = Date.now();
+              if (now - lastBackTs < 2000) { AppPlug.exitApp(); }
+              else { lastBackTs = now; toast("再按一次返回退出轻纪"); }
+            });
+          }
+          const p = activeProfile();
+          if (p) {
+            updateBedtimeUi(p);
+            if (p.bedtimeNotifyOn) syncBedtimeReminder(p, false);
+          }
+        }
+
+        return { isNative, syncStatusBar, haptic, updateBedtimeUi, syncBedtimeReminder, scheduleRestAlert, cancelRestAlert, exportTextFile, init };
+      })();
+
       // PWA offline Service Worker & home screen install helper
       (function initPwa() {
-        const isStandalone = (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || window.navigator.standalone === true;
+        const isNativeApp = NativeAndroid.isNative();
+        const isStandalone = isNativeApp || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || window.navigator.standalone === true;
         const sec = $("pwaInstallSection"), btn = $("pwaInstallBtn"), hint = $("pwaInstallHint"), statusEl = $("pwaStatusText");
-        if (isStandalone && sec) {
+        if (isNativeApp && sec) {
+          if (btn) btn.style.display = "none";
+          if (statusEl) statusEl.textContent = "Android 独立版";
+          if (hint) hint.textContent = "当前为独立安装的轻纪 App，支持离线使用、系统就寝推送与本地分享备份。";
+        } else if (isStandalone && sec) {
           if (btn) btn.style.display = "none";
           if (hint) hint.textContent = "已以桌面独立模式运行，数据本地离线保存。";
         }
@@ -3116,7 +3292,7 @@
         });
         const proto = window.location && window.location.protocol;
         const host = window.location && window.location.hostname;
-        const canSw = "serviceWorker" in navigator && (proto === "https:" || host === "localhost" || host === "127.0.0.1");
+        const canSw = !isNativeApp && "serviceWorker" in navigator && (proto === "https:" || host === "localhost" || host === "127.0.0.1");
         if (canSw) {
           navigator.serviceWorker.register("./sw.js").then(() => {
             if (statusEl) statusEl.textContent = "离线缓存已就绪";
@@ -3127,6 +3303,7 @@
       applyTheme();
       if (!db.activeProfileId || !db.profiles[db.activeProfileId]) openOnboarding(null);
       else { $("appShell").classList.add("visible"); renderApp(); }
+      NativeAndroid.init();
     })();
   </script>
 </body>
