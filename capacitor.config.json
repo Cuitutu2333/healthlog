@@ -1,0 +1,15 @@
+{
+  "appId": "com.cuitutu.healthlog",
+  "appName": "轻纪",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#F2F2F7",
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_launcher",
+      "iconColor": "#007AFF"
+    }
+  }
+}
